@@ -137,29 +137,43 @@ async def test_full_round_trip(env) -> None:
     assert "degree_minutes" in sensors
     assert sensors["degree_minutes"]["value"] == 0
 
-    # Hot water mode: register 47041 and a pushed update.
-    reply = await client.call("set_hot_water_mode", {"mode": "lux"})
-    assert reply["ok"] and reply["data"]["mode"] == "lux", reply
-    assert pump.registers[47041] == 2
-    for _ in range(4):  # the first heartbeat also publishes a status event
-        status_event = await client.event("status")
-        if status_event["data"]["hot_water"]["mode"] == "lux":
-            break
-    assert status_event["data"]["hot_water"]["mode"] == "lux"
+    # NibePI: all control commands must be rejected.
+    registers_before = dict(pump.registers)
+    periodic_timer_before = pump.periodic_timer
 
-    # Heating request: with a heat demand of 0 no degree-minute write happens.
-    before = pump.registers[40940]
-    for mode in ("disable", "auto"):
-        reply = await client.call("set_heating_request", {"mode": mode})
-        assert reply["ok"] and reply["data"]["mode"] == mode, reply
-        status = await client.call("get_status")
-        assert status["data"]["heating"]["mode"] == mode
-    assert pump.registers[40940] == before
+    status_before = await client.call("get_status")
+    assert status_before["ok"] is True
 
-    # Boost.
-    reply = await client.call("trigger_hot_water_boost")
-    assert reply["ok"] and reply["data"]["started"] is True, reply
-    assert pump.periodic_timer > 0
+    blocked = (
+        ("set_hot_water_mode", {"mode": "eco"}),
+        ("set_hot_water_mode", {"mode": "normal"}),
+        ("set_hot_water_mode", {"mode": "lux"}),
+        ("set_heating_request", {"mode": "disable"}),
+        ("set_heating_request", {"mode": "enable"}),
+        ("set_heating_request", {"mode": "auto"}),
+        ("trigger_hot_water_boost", {}),
+    )
+
+    for cmd, params in blocked:
+        reply = await client.call(cmd, params)
+        assert reply["ok"] is False, reply
+        assert reply["error"]["code"] == "read_only", reply
+
+        # No simulated pump registers may change.
+        assert pump.registers == registers_before
+        assert pump.periodic_timer == periodic_timer_before
+
+    status_after = await client.call("get_status")
+    assert status_after["ok"] is True
+
+    for section in ("heating", "hot_water"):
+        assert (
+            status_after["data"][section]["mode"]
+            == status_before["data"][section]["mode"]
+        )
+
+    # The connection must remain fully operational.
+    assert (await client.call("ping"))["ok"] is True
 
     # Refresh.
     reply = await client.call("refresh")

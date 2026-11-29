@@ -231,6 +231,19 @@ async def dispatch(ctx: CommandContext, session: Session, cmd: str, params: dict
         raise CommandError("unknown_command", cmd)
     if spec.auth_required and not session.authenticated:
         raise CommandError("auth_required")
+
+    # NibePI: fail-closed read-only API.
+    if cmd not in {
+        "auth",
+        "ping",
+        "subscribe",
+        "unsubscribe",
+        "list_sensors",
+        "get_status",
+        "refresh",
+    }:
+        raise CommandError("read_only", "NibePI: control commands are disabled")
+
     clean = validate_params(spec, params)
     if session.authenticated:
         ctx.watchdog.heartbeat()

@@ -230,18 +230,19 @@ async def test_pipelined_ping_not_blocked_by_slow_command(env):
     c = await env.login()
     gate = asyncio.Event()
 
-    async def slow_set_mode(mode):
+    async def slow_ensure_fresh():
         await gate.wait()
-        return {"mode": mode}
 
-    env.ctx.hot_water.set_mode = slow_set_mode
-    slow_id = await c.request("set_hot_water_mode", {"mode": "lux"}, id=100)
+    env.ctx.poller.ensure_fresh = slow_ensure_fresh
+    slow_id = await c.request("subscribe", {"sensors": ["*"]}, id=100)
     ping_id = await c.request("ping", id=101)
     first = await c.recv()
     assert first["id"] == ping_id == 101 and first["ok"] is True
     gate.set()
     second = await c.recv()
-    assert second == {"id": slow_id, "ok": True, "data": {"mode": "lux"}}
+    assert second["id"] == slow_id
+    assert second["ok"] is True
+    assert "sensors" in second["data"]
 
 
 async def test_pipelined_requests_all_answered(env):
@@ -255,9 +256,9 @@ async def test_pipelined_requests_all_answered(env):
 async def test_unknown_command_and_invalid_params(env):
     c = await env.login()
     assert (await c.call("frobnicate"))["error"]["code"] == "unknown_command"
-    reply = await c.call("set_hot_water_mode", {"mode": "scalding"})
+    reply = await c.call("subscribe", {"sensors": "invalid"})
     assert reply["error"]["code"] == "invalid_params"
-    assert "mode" in reply["error"]["message"]
+    assert "sensors" in reply["error"]["message"]
     assert (await c.call("ping"))["ok"] is True  # connection still usable
 
 
@@ -468,8 +469,18 @@ async def test_session_send_error_marks_dead():
 
 async def test_full_flow_commands(env):
     c = await env.login()
-    assert (await c.call("set_hot_water_mode", {"mode": "lux"}))["data"] == {"mode": "lux"}
-    assert (await c.call("set_heating_request", {"mode": "auto"}))["ok"]
+    blocked = (
+        ("set_hot_water_mode", {"mode": "lux"}),
+        ("set_heating_request", {"mode": "auto"}),
+        ("trigger_hot_water_boost", {}),
+    )
+
+    for cmd, params in blocked:
+        reply = await c.call(cmd, params)
+        assert reply["ok"] is False
+        assert reply["error"]["code"] == "read_only"
+
+    assert (await c.call("ping"))["ok"] is True
     status = await c.call("get_status")
     assert status["data"]["clients"] == 1
     assert (await c.call("refresh"))["data"] == {"queued": True}

@@ -261,24 +261,26 @@ async def test_stop_closes_event_streams(ctx, bus):
 # ------------------------------------------------------------------ POST /cmd
 
 
-async def test_cmd_ok(server, ctx):
+async def test_cmd_hot_water_blocked(server, ctx):
     status, body = await post_cmd(server.port, "set_hot_water_mode", {"mode": "eco"})
     assert status == 200
-    assert body == {"ok": True, "data": {"mode": "eco"}}
-    assert ctx.hot_water.modes == ["eco"]
+    assert body["ok"] is False
+    assert body["error"]["code"] == "read_only"
+    assert ctx.hot_water.modes == []
 
 
 async def test_cmd_without_params(server, ctx):
     status, body = await post_cmd(server.port, "trigger_hot_water_boost")
-    assert status == 200 and body["ok"] is True
-    assert body["data"]["started"] is True
-    assert ctx.hot_water.triggers == 1
+    assert status == 200 and body["ok"] is False
+    assert body["error"]["code"] == "read_only"
+    assert ctx.hot_water.triggers == 0
 
 
 async def test_cmd_heating_and_refresh(server, ctx):
     _, body = await post_cmd(server.port, "set_heating_request", {"mode": "disable"})
-    assert body["ok"] is True and body["data"]["mode"] == "disable"
-    assert ctx.heating.modes == ["disable"]
+    assert body["ok"] is False
+    assert body["error"]["code"] == "read_only"
+    assert ctx.heating.modes == []
     _, body = await post_cmd(server.port, "refresh", {})
     assert body == {"ok": True, "data": {"queued": True}}
     await asyncio.wait_for(ctx.poller.polled.wait(), 2)
@@ -292,16 +294,19 @@ async def test_cmd_unknown_command(server, ctx):
 
 
 async def test_cmd_invalid_params(server, ctx):
-    status, body = await post_cmd(server.port, "set_hot_water_mode", {"mode": "turbo"})
+    status, body = await post_cmd(server.port, "subscribe", {"sensors": "invalid"})
     assert status == 200 and body["ok"] is False
     assert body["error"]["code"] == "invalid_params"
-    assert "mode" in body["error"]["message"]
+    assert "sensors" in body["error"]["message"]
     assert ctx.hot_water.modes == []
 
 
 async def test_cmd_service_error_is_reported(server, ctx):
-    ctx.hot_water.error = PumpOffline("serial down")
-    status, body = await post_cmd(server.port, "set_hot_water_mode", {"mode": "lux"})
+    def boom():
+        raise PumpOffline("serial down")
+
+    ctx.state.snapshot = boom
+    status, body = await post_cmd(server.port, "get_status", {})
     assert status == 200
     assert body["ok"] is False and body["error"]["code"] == "pump_offline"
     assert "serial down" in body["error"]["message"]
@@ -314,7 +319,7 @@ async def test_cmd_wrong_shape_is_a_command_error(server):
         )
         assert status == 200
         assert json.loads(body)["error"]["code"] == "invalid_params"
-    status, body = await post_cmd(server.port, "set_hot_water_mode", [1])
+    status, body = await post_cmd(server.port, "ping", [1])
     assert body["error"]["code"] == "invalid_params"
 
 
@@ -344,21 +349,26 @@ async def test_cmd_origin_check(server, ctx):
     assert status == 200 and body["ok"] is True
 
 
-@pytest.mark.parametrize("feeds, beats", [(False, 0), (True, 2)])
+@pytest.mark.parametrize("feeds, beats", [(False, 0), (True, 1)])
 async def test_watchdog_feeding(make_server, ctx, feeds, beats):
     server = await make_server(feeds_watchdog=feeds)
     await post_cmd(server.port, "ping", {})
     await post_cmd(server.port, "set_hot_water_mode", {"mode": "normal"})
     await post_cmd(server.port, "no_such_command", {})  # unknown commands never feed the watchdog
     assert ctx.watchdog.beats == beats
-    assert ctx.hot_water.modes == ["normal"]
+    assert ctx.hot_water.modes == []
 
 
 async def test_cmd_logged_with_client_address(server, caplog):
     caplog.set_level(logging.INFO, logger="nibe_service_usb.debug.web")
     await post_cmd(server.port, "set_hot_water_mode", {"mode": "lux"})
     messages = [r.getMessage() for r in caplog.records]
-    assert any("set_hot_water_mode" in m and "127.0.0.1:" in m and "ok" in m for m in messages)
+    assert any(
+        "set_hot_water_mode" in m
+        and "127.0.0.1:" in m
+        and "error read_only" in m
+        for m in messages
+    )
 
 
 async def test_rate_limit_state_shared_with_original_context(server, ctx):

@@ -276,23 +276,51 @@ async def test_get_status(ctx, session):
     assert "uptime" in data
 
 
-async def test_set_hot_water_mode(ctx, session):
-    assert await dispatch(ctx, session, "set_hot_water_mode", {"mode": "lux"}) == {"mode": "lux"}
-    assert ctx.hot_water.modes == ["lux"]
-    for bad in ({}, {"mode": "hot"}, {"mode": 1}):
-        with pytest.raises(CommandError) as exc:
-            await dispatch(ctx, session, "set_hot_water_mode", bad)
-        assert exc.value.code == "invalid_params"
+@pytest.mark.parametrize(
+    "cmd, params",
+    [
+        ("set_hot_water_mode", {"mode": "eco"}),
+        ("set_hot_water_mode", {"mode": "normal"}),
+        ("set_hot_water_mode", {"mode": "lux"}),
+        ("set_hot_water_mode", {"mode": "turbo"}),
+        ("set_hot_water_mode", {}),
+        ("set_heating_request", {"mode": "auto"}),
+        ("set_heating_request", {"mode": "enable"}),
+        ("set_heating_request", {"mode": "disable"}),
+        ("set_heating_request", {"mode": "on"}),
+        ("trigger_hot_water_boost", {}),
+        ("trigger_hot_water_boost", None),
+    ],
+)
+async def test_control_commands_are_blocked(ctx, session, cmd, params):
+    async def forbidden(*args, **kwargs):
+        pytest.fail("NibePI: forbidden handler was called")
 
+    ctx.hot_water.set_mode = forbidden
+    ctx.hot_water.trigger_periodic_increase = forbidden
+    ctx.heating.set_mode = forbidden
 
-async def test_set_heating_request(ctx, session):
-    data = await dispatch(ctx, session, "set_heating_request", {"mode": "disable"})
-    assert data["written_dm"] == -1
-    assert ctx.heating.modes == ["disable"]
     with pytest.raises(CommandError) as exc:
-        await dispatch(ctx, session, "set_heating_request", {"mode": "on"})
-    assert exc.value.code == "invalid_params"
-    assert ctx.heating.modes == ["disable"]
+        await dispatch(ctx, session, cmd, params)
+
+    assert exc.value.code == "read_only"
+    assert ctx.watchdog.beats == 0
+    assert ctx.last_called == {}
+
+
+async def test_future_command_is_blocked(ctx, session, monkeypatch):
+    async def forbidden(*args, **kwargs):
+        pytest.fail("NibePI: unapproved handler was called")
+
+    monkeypatch.setitem(
+        COMMANDS, "future_command", CommandSpec(forbidden, {})
+    )
+
+    with pytest.raises(CommandError) as exc:
+        await dispatch(ctx, session, "future_command", {})
+
+    assert exc.value.code == "read_only"
+    assert ctx.watchdog.beats == 0
 
 
 @pytest.mark.parametrize(
@@ -305,43 +333,32 @@ async def test_set_heating_request(ctx, session):
     ],
 )
 async def test_errors_are_mapped(ctx, session, error, code):
-    ctx.hot_water.error = error
+    def boom():
+        raise error
+
+    ctx.state.snapshot = boom
+
     with pytest.raises(CommandError) as exc:
-        await dispatch(ctx, session, "set_hot_water_mode", {"mode": "eco"})
+        await dispatch(ctx, session, "get_status", {})
+
     assert exc.value.code == code
 
 
-async def test_unexpected_exception_becomes_internal_and_is_logged(ctx, session, caplog):
-    ctx.hot_water.error = KeyError("boom")
+async def test_unexpected_exception_becomes_internal_and_is_logged(
+    ctx, session, caplog
+):
+    def boom():
+        raise KeyError("boom")
+
+    ctx.state.snapshot = boom
+
     with caplog.at_level(logging.ERROR):
         with pytest.raises(CommandError) as exc:
-            await dispatch(ctx, session, "set_hot_water_mode", {"mode": "eco"})
+            await dispatch(ctx, session, "get_status", {})
+
     assert exc.value.code == "internal"
     assert "boom" not in exc.value.message
     assert any(r.exc_info for r in caplog.records)
-
-
-async def test_boost_rate_limited(ctx, session):
-    data = await dispatch(ctx, session, "trigger_hot_water_boost", {})
-    assert data["started"] is True
-    with pytest.raises(CommandError) as exc:
-        await dispatch(ctx, session, "trigger_hot_water_boost", {})
-    assert exc.value.code == "rate_limited"
-    assert ctx.hot_water.triggers == 1
-    # after the interval it works again
-    ctx.last_called["trigger_hot_water_boost"] = time.monotonic() - 601
-    await dispatch(ctx, session, "trigger_hot_water_boost", {})
-    assert ctx.hot_water.triggers == 2
-
-
-async def test_failed_boost_does_not_consume_quota(ctx, session):
-    ctx.hot_water.error = CommandError("trigger_failed", "timer did not start")
-    with pytest.raises(CommandError) as exc:
-        await dispatch(ctx, session, "trigger_hot_water_boost", {})
-    assert exc.value.code == "trigger_failed"
-    ctx.hot_water.error = None
-    await dispatch(ctx, session, "trigger_hot_water_boost", {})
-    assert ctx.hot_water.triggers == 2
 
 
 async def test_refresh_queues_and_is_rate_limited(ctx, session):
