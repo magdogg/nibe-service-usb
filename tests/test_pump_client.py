@@ -720,7 +720,6 @@ async def test_serial_transport_roundtrip_over_pty() -> None:
     received: list[bytes] = []
     replies = deque(
         [
-            b"ec\x00ff\x00ff\x00ff\x00\r\n",  # RM reply with NUL bytes
             b"Year 2010 Month 1 Day 1\r\nHour 22 Minute 58 Second 49\r\nDLS 0\r\n"
             b"TZ Helsinki W-Offset 2 S-Offset 3\r\nUnixtime 1262375929\r\n",
             b"46 254 \r\n",
@@ -737,13 +736,34 @@ async def test_serial_transport_roundtrip_over_pty() -> None:
     transport = SerialTransport(dataclasses.replace(CFG, port=os.ttyname(slave)))
     try:
         await transport.open()
-        assert await transport.request("RM 0x2038af18 4", timeout=1.0) == [b"ec\x00ff\x00ff\x00ff\x00"]
+        # NibePI: forbidden commands must never reach the serial port.
+        blocked = (
+            "RM 0x2038af18 4",
+            "RM 0x2066718c 3",
+            "WI 40940 -100",
+            "WI 47041 2",
+            "WI 47050 0",
+            "WM 0x2038af18 00000000",
+            "reset",
+            "RV extra",
+            "RT 2",
+            "RI 40004 extra",
+            "RI 40004  40008",
+            "RV\r\nWI 47050 0",
+        )
+
+        for command in blocked:
+            with pytest.raises((ValueError, TransportError)):
+                await transport.request(command, timeout=1.0)
+
+        await asyncio.sleep(0.1)
+        assert received == []
         lines = await transport.request("AI", expect_lines=5, timeout=1.0)
         assert len(lines) == 5 and lines[4] == b"Unixtime 1262375929"
         os.write(master, b"stale garbage\r\n")
         await transport.drain_input()
         assert await transport.request("RI 40004 40008", timeout=1.0) == [b"46 254 "]
-        assert received == [b"RM 0x2038af18 4\r\n", b"AI\r\n", b"RI 40004 40008\r\n"]
+        assert received == [b"AI\r\n", b"RI 40004 40008\r\n"]
         with pytest.raises(PumpTimeout):
             await transport.request("RV", timeout=0.1)  # no scripted reply left
     finally:

@@ -13,6 +13,7 @@ CR LF that the pump ignores), so a bus reset is harmless afterwards.
 
 from __future__ import annotations
 
+import re
 import asyncio
 import contextlib
 import logging
@@ -179,6 +180,14 @@ class SerialTransport:
 
     async def request(self, line: str, *, expect_lines: int = 1, timeout: float) -> list[bytes]:  # noqa: ASYNC109
         assert_allowed(line, max_line_length=self._config.max_line_length)
+        # NibePI: fail-closed read-only USB transport.
+        if re.fullmatch(
+            r"(?:b|RV|QR|AI|RT 1|(?:RI|RL)(?: [0-9]+){1,10})",
+            line,
+        ) is None:
+            raise TransportError(
+                "NibePI read-only: command blocked"
+            )
         async with self._lock:
             reader, writer = self._reader, self._writer
             if reader is None or writer is None:
