@@ -131,17 +131,37 @@ async def test_diagnostic_sensors_hidden_by_default(tmp_path: Path) -> None:
     assert all(app2.state.sensor_def(name) is not None for name in diagnostic)
 
 
-async def test_watchdog_timeout_reverts_to_auto(tmp_path: Path) -> None:
+async def test_watchdog_timeout_never_controls_pump(tmp_path: Path) -> None:
     app, pump = make_app(tmp_path)
     await app.start()
+
     try:
         await wait_for_sensor(app, "bt1_outdoor")
-        await app.heating.set_mode("disable")
-        await app.hot_water.set_mode("lux")
-        assert pump.registers[47041] == 2
-        await app._on_watchdog_timeout()
-        assert app.state.heating.mode == "auto"
-        assert pump.registers[47041] == 1  # defaults.hot_water_mode = "normal"
+
+        async def forbidden(*args, **kwargs):
+            raise AssertionError("NibePI: forbidden pump control attempted")
+
+        app.heating.set_mode = forbidden
+        app.hot_water.set_mode = forbidden
+        app.hot_water.trigger_periodic_increase = forbidden
+        pump.write = forbidden
+        pump.write_ram = forbidden
+
+        registers_before = dict(pump.registers)
+        timer_before = pump.periodic_timer
+
+        for _ in range(3):
+            app.watchdog.heartbeat()
+            assert app.state.watchdog.ha_alive is True
+
+            app.watchdog._last -= app.config.watchdog.timeout + 1
+            await app.watchdog.check()
+
+            assert app.state.watchdog.ha_alive is False
+            assert app.state.watchdog.reverted_at is None
+            assert pump.registers == registers_before
+            assert pump.periodic_timer == timer_before
+
     finally:
         await app.stop()
 

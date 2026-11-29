@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 
 from nibe_service_usb.config import Config
 from nibe_service_usb.core.state import State
@@ -17,13 +17,12 @@ CHECK_INTERVAL = 10.0
 
 
 class Watchdog:
-    """Reverts to the pump's own control after ``watchdog.timeout`` seconds without heartbeat."""
+    """Read-only HA connection monitoring without pump control."""
 
     def __init__(
         self,
         config: Config,
         state: State,
-        on_timeout: Callable[[], Awaitable[None]],
         *,
         clock: Callable[[], float] = time.monotonic,
         wall: Callable[[], float] = time.time,
@@ -31,7 +30,6 @@ class Watchdog:
     ) -> None:
         self.config = config
         self.state = state
-        self.on_timeout = on_timeout
         self._clock = clock
         self._wall = wall
         self._check_interval = check_interval
@@ -41,9 +39,8 @@ class Watchdog:
         state.watchdog.timeout = config.watchdog.timeout
 
     async def start(self) -> None:
-        # HA is only "alive" once a heartbeat has been seen; a server that starts
-        # without any HA connection must never revert (it would write the default
-        # hot water mode onto a pump that nobody asked it to touch).
+        # HA is only alive once a heartbeat has been received.
+        # NibePI never changes pump settings on connection loss.
         self._last = self._clock()
         self.state.watchdog.ha_alive = False
         self._task = asyncio.create_task(self._run(), name="watchdog")
@@ -58,16 +55,17 @@ class Watchdog:
             bg.cancel()
 
     def heartbeat(self) -> None:
-        """Stamp the time; a heartbeat after a timeout marks HA alive again (modes are not restored)."""
+        """Record heartbeat and mark HA alive without changing pump settings."""
         self._last = self._clock()
         status = self.state.watchdog
+        first_heartbeat = status.last_heartbeat is None
         status.last_heartbeat = self._wall()
         if not status.ha_alive:
             status.ha_alive = True
-            if status.reverted_at is None:
+            if first_heartbeat:
                 logger.info("First heartbeat received; HA is alive")
             else:
-                logger.info("Heartbeat received again; HA is alive (modes are not restored)")
+                logger.info("Heartbeat received again; HA is alive")
             try:
                 task = asyncio.get_running_loop().create_task(self.state.status_changed())
             except RuntimeError:
@@ -81,14 +79,10 @@ class Watchdog:
         if not status.ha_alive or self._clock() - self._last <= self.config.watchdog.timeout:
             return
         status.ha_alive = False
-        status.reverted_at = self._wall()
         logger.warning(
-            "No heartbeat for %.0f s: reverting to automatic control", self.config.watchdog.timeout
+            "No heartbeat for %.0f s: HA connection lost; pump settings unchanged",
+            self.config.watchdog.timeout,
         )
-        try:
-            await self.on_timeout()
-        except Exception:
-            logger.exception("Watchdog revert failed")
         await self.state.status_changed()
 
     async def _run(self) -> None:

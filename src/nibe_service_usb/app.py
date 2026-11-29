@@ -53,7 +53,7 @@ class App:
         self.poller = SensorPoller(config, self.pump, self.state, sensors)
         self.heating = HeatingController(config, self.pump, self.state)
         self.hot_water = HotWaterController(config, self.pump, self.state, self.poller)
-        self.watchdog = Watchdog(config, self.state, self._on_watchdog_timeout)
+        self.watchdog = Watchdog(config, self.state)
         self.ctx = CommandContext(
             config, self.state, self.pump, self.poller, self.heating, self.hot_water,
             self.watchdog, self.keystore, self.bus,
@@ -88,19 +88,6 @@ class App:
     async def _on_pump_state(self, online: bool) -> None:
         if online:
             await self.heating.on_pump_online()
-
-    async def _on_watchdog_timeout(self) -> None:
-        """Home Assistant went silent: hand control back to the pump."""
-        try:
-            await self.heating.set_mode("auto")
-        except Exception:
-            logger.exception("Watchdog: reverting the heating request failed")
-        mode = self.config.defaults.hot_water_mode
-        if mode:
-            try:
-                await self.hot_water.set_mode(mode)
-            except Exception:
-                logger.exception("Watchdog: restoring hot water mode %s failed", mode)
 
     # ------------------------------------------------------------------ lifecycle
 
