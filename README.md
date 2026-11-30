@@ -1,3 +1,122 @@
+# NibePI - Strict Read-Only Fork
+
+**Local, read-only monitoring of NIBE F1226 heat pumps
+through the service USB port and Home Assistant.**
+
+NibePI is a safety-focused fork of
+[tumik/nibe-service-usb](https://github.com/tumik/nibe-service-usb),
+designed for dedicated Raspberry Pi deployment.
+
+The primary goal is to monitor the heat pump without
+modifying its operating parameters, settings or memory.
+
+## Read-only architecture
+
+This fork implements four independent layers of protection:
+
+1. **USB transport:** A fail-closed allowlist permits only
+   supported read commands. Register writes, RAM reads,
+   RAM writes and unknown commands are blocked.
+2. **API:** All pump control commands are rejected.
+3. **Watchdog:** Monitoring only. Loss of communication
+   with Home Assistant never triggers pump setting changes.
+4. **Application:** Active heating and hot water control
+   have been removed. Firmware-dependent RAM polling
+   has been disabled.
+
+## Monitoring capabilities
+
+- Supply and return temperatures
+- Brine inlet and outlet temperatures
+- Compressor status, operating hours and starts
+- Degree minutes through register-based readings
+- Hot water temperatures and operating status
+- Periodic hot water increase status, where available
+- Circulation pump status and speed
+- Alarms, operating counters and diagnostics
+
+## Security and deployment
+
+- Fully local operation without cloud dependencies
+- Mutual HMAC authentication
+- Dedicated unprivileged Linux service account
+- Systemd service sandboxing
+- Raspberry Pi and PoE+ deployment
+- No automatic pump control or setting changes
+
+The API traffic is not encrypted after authentication.
+Deployment on a restricted local network is recommended.
+
+## Validation status
+
+| Validation | Status |
+|---|---|
+| Automated tests | 524 passed, 3 skipped |
+| Home Assistant simulator | Verified |
+| API control command rejection | Verified |
+| USB transport command filtering | Verified by automated tests |
+| Passive watchdog | Verified by automated tests |
+| Physical heat pump testing | Pending |
+| Long-term operational stability | Pending |
+
+### Target hardware
+
+- NIBE F1226-8
+- Display firmware 7994R6
+- Raspberry Pi 4
+- Raspberry Pi OS Lite (64-bit)
+
+Compatibility with firmware 7994R6 has not yet been
+verified on physical hardware.
+
+## Home Assistant integration
+
+This fork uses the original companion integration:
+
+[tumik/ha-nibe-service-usb](https://github.com/tumik/ha-nibe-service-usb)
+
+Control entities should be disabled in Home Assistant.
+Sensor entities and manual sensor refresh remain available.
+
+## Important safety notice
+
+This project uses an undocumented service interface
+and is not supported or endorsed by NIBE.
+
+Read-only command filtering reduces risk but does not
+guarantee safe operation on every model or firmware.
+Unexpected USB resets may still leave the service
+console unresponsive.
+
+Periodic hot water increase status is inferred from
+available register readings and does not independently
+verify successful completion of an anti-legionella cycle.
+
+Use entirely at your own risk.
+
+## Credits
+
+All credit for the original gateway, USB protocol research
+and Home Assistant integration belongs to
+[tumik](https://github.com/tumik) and the upstream contributors.
+
+This fork focuses on removing active control functionality
+and enforcing a strict read-only architecture.
+
+Original MIT license retained.
+
+---
+
+## Original upstream documentation
+
+> **Note:** The documentation below is retained for reference.
+> Descriptions of active control, RAM access, register writes
+> and watchdog-triggered setting changes do not apply to
+> the NibePI read-only branch.
+>
+> When installing, use the magdogg fork and the
+> `nibepi-read-only` branch, not the upstream repository.
+
 # nibe-service-usb
 
 **Remote monitoring and control for Nibe heat pumps that have no official way
