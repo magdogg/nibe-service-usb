@@ -44,6 +44,13 @@ class App:
         self.bus = EventBus()
 
         sensors: list[SensorDef] = load_sensor_defs(config.poll.sensors_file or None)
+
+        # NibePI: exclude all firmware-dependent RAM sensors.
+        excluded_ram = [s.name for s in sensors if s.ram is not None]
+        sensors = [s for s in sensors if s.ram is None]
+        if excluded_ram:
+            logger.info("NibePI: excluded RAM sensors: %s", ", ".join(excluded_ram))
+
         if not config.poll.diagnostic:
             sensors = [s for s in sensors if s.tier != "diagnostic"]
         self.sensors = sensors

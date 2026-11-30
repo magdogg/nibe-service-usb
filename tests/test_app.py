@@ -22,11 +22,21 @@ def make_config(tmp_path: Path, **extra: object) -> Config:
 
 
 class RecordingPump(SimulatedPumpClient):
-    """Simulator that records every write attempt."""
+    """Simulator that records every write and RAM read attempt."""
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.writes: list[tuple] = []
+        self.ram_reads: list[tuple] = []
+        self.register_reads: list[int] = []
+
+    async def read_ram(self, address, length, **kwargs):
+        self.ram_reads.append((address, length))
+        return await super().read_ram(address, length, **kwargs)
+
+    async def read_many(self, registers, **kwargs):
+        self.register_reads.extend(registers)
+        return await super().read_many(registers, **kwargs)
 
     async def write(self, register, value, **kwargs):
         self.writes.append(("write", register, value))
@@ -204,3 +214,224 @@ async def test_debug_website_started_when_enabled(tmp_path: Path) -> None:
         await app.stop()
     await asyncio.sleep(0)
     assert other_tasks() == set()
+
+
+@pytest.mark.parametrize("diagnostic", [False, True])
+async def test_nibepi_register_only_monitoring(tmp_path, diagnostic):
+    app, pump = make_app(
+        tmp_path,
+        **{"poll.diagnostic": diagnostic},
+    )
+
+    ram_sensors = [
+        s.name for s in load_sensor_defs(None)
+        if s.ram is not None
+    ]
+
+    assert ram_sensors, "No RAM sensors found in original definitions"
+
+    for name in ram_sensors:
+        assert app.state.sensor_def(name) is None
+        assert app.state.get(name) is None
+
+    await app.start()
+
+    try:
+        await wait_for_sensor(app, "bt1_outdoor")
+        await app.poller.poll_now()
+
+        assert app.state.get("bt1_outdoor") == 4.7
+        assert app.state.get("degree_minutes") is not None
+        assert 40940 in pump.register_reads
+
+        assert pump.ram_reads == []
+        assert pump.writes == []
+
+        # Verify reconnect behaviour.
+        pump.unplug()
+
+        await asyncio.wait_for(
+            _until(lambda: not app.state.pump.online),
+            5,
+        )
+
+        assert pump.ram_reads == []
+        assert pump.writes == []
+
+        pump.plug()
+
+        await asyncio.wait_for(
+            _until(lambda: app.state.pump.online),
+            5,
+        )
+
+        await app.poller.poll_now()
+
+        assert pump.ram_reads == []
+        assert pump.writes == []
+
+        for name in ram_sensors:
+            assert app.state.sensor_def(name) is None
+
+    finally:
+        await app.stop()
+
+    assert pump.ram_reads == []
+    assert pump.writes == []
+
+
+async def test_hot_water_status_recovers_after_disconnect(tmp_path):
+    app, pump = make_app(tmp_path)
+
+    pump.registers.update({
+        43109: 3,
+        47041: 1,
+        40313: 0,
+        43014: 1,
+        47050: 1,
+    })
+
+    await app.start()
+
+    try:
+        await app.poller.poll_now()
+
+        hw = app.state.hot_water
+        pi = hw.periodic_increase
+
+        assert hw.effective_mode == "periodic"
+        assert pi.running is True
+        assert pi.hold is True
+        assert pi.enabled is True
+
+        # Disconnect while periodic increase is active.
+        pump.unplug()
+
+        await asyncio.wait_for(
+            _until(lambda: not app.state.pump.online),
+            5,
+        )
+
+        assert hw.mode is None
+        assert hw.effective_mode is None
+        assert hw.reason is None
+        assert pi.running is None
+        assert pi.hold is None
+        assert pi.enabled is None
+        assert pi.remaining_seconds is None
+
+        for name in (
+            "hw_comfort",
+            "hw_mode",
+            "hw_reason",
+            "pi_hold",
+            "pi_enabled",
+        ):
+            assert app.state.get(name) is None
+
+        # Refresh while offline must not restore cached values.
+        await app.hot_water.refresh_periodic_status()
+
+        assert pi.running is None
+        assert pi.enabled is None
+
+        # The pump finishes periodic increase during the outage.
+        pump.registers[43109] = 1
+
+        pump.plug()
+
+        await asyncio.wait_for(
+            _until(lambda: app.state.pump.online),
+            5,
+        )
+
+        await app.poller.poll_now()
+
+        assert hw.mode == "normal"
+        assert hw.effective_mode == "normal"
+        assert hw.reason == "comfort"
+        assert pi.running is False
+        assert pi.hold is False
+        assert pi.enabled is True
+        assert pi.remaining_seconds is None
+
+        assert pump.ram_reads == []
+        assert pump.writes == []
+
+    finally:
+        await app.stop()
+
+    assert pump.ram_reads == []
+    assert pump.writes == []
+
+
+async def test_disconnect_during_polling(tmp_path):
+    app, pump = make_app(tmp_path)
+
+    pump.registers.update({
+        43109: 3,
+        47041: 1,
+        40313: 0,
+        43014: 1,
+        47050: 1,
+    })
+
+    await app.start()
+
+    try:
+        await app.poller.poll_now()
+
+        hw = app.state.hot_water
+        pi = hw.periodic_increase
+
+        assert pi.running is True
+        assert pi.hold is True
+        assert pi.enabled is True
+
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        original = pump.read_many
+
+        async def delayed_read(registers, **kwargs):
+            entered.set()
+            await release.wait()
+            return await original(registers, **kwargs)
+
+        pump.read_many = delayed_read
+
+        task = asyncio.create_task(app.poller.poll_now())
+
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+
+            # Disconnect during an outstanding register request.
+            pump.unplug()
+
+            await asyncio.wait_for(
+                _until(lambda: not app.state.pump.online),
+                5,
+            )
+
+            assert pi.running is None
+            assert pi.hold is None
+            assert pi.enabled is None
+
+        finally:
+            release.set()
+            await asyncio.wait_for(task, 5)
+            pump.read_many = original
+
+        # The interrupted poll must not restore old status.
+        assert hw.mode is None
+        assert hw.effective_mode is None
+        assert hw.reason is None
+        assert pi.running is None
+        assert pi.hold is None
+        assert pi.enabled is None
+        assert pi.remaining_seconds is None
+
+        assert pump.ram_reads == []
+        assert pump.writes == []
+
+    finally:
+        await app.stop()

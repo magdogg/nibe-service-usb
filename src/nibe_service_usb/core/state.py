@@ -46,9 +46,9 @@ class HeatingStatus:
 
 @dataclass
 class PeriodicIncreaseStatus:
-    running: bool = False
-    remaining_seconds: int = 0
-    hold: bool = False
+    running: bool | None = None
+    remaining_seconds: int | None = None
+    hold: bool | None = None
     enabled: bool | None = None
 
 
@@ -150,6 +150,16 @@ class State:
             current.value = None
             return True
         return False
+
+    def invalidate_sensor(self, name: str) -> bool:
+        """Invalidate a cached reading without communicating with the pump."""
+        current = self._values.get(name)
+
+        if current is None or current.value is None:
+            return False
+
+        current.value = None
+        return True
 
     def get(self, name: str) -> Any:
         current = self._values.get(name)

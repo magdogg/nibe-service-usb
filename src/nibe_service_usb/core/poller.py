@@ -72,7 +72,6 @@ class _Plan:
     rt: list[SensorDef] = field(default_factory=list)
     groups: list[tuple[str, list[SensorDef]]] = field(default_factory=list)  # register sensors per tier
     rl: list[SensorDef] = field(default_factory=list)  # time and date typed registers, read with RL
-    ram: list[tuple[tuple[int, int], list[SensorDef]]] = field(default_factory=list)
     alarms: bool = False
 
 
@@ -92,7 +91,7 @@ class SensorPoller:
         self.config = config
         self.pump = pump
         self.state = state
-        self.sensors = [s for s in sensors if s.enabled]
+        self.sensors = [s for s in sensors if s.enabled and s.ram is None]
         if alarms is None:
             path = Path(config.poll.sensors_file) if config.poll.sensors_file else None
             alarms = load_alarm_defs(path)
@@ -139,6 +138,22 @@ class SensorPoller:
                 await task
 
     async def _on_pump_state(self, online: bool) -> None:
+        if not online:
+            # NibePI: discard cached hot water readings on disconnect.
+            changed = {}
+            for name in (
+                "hw_comfort",
+                "hw_mode",
+                "hw_reason",
+                "pi_hold",
+                "pi_enabled",
+            ):
+                if self.state.invalidate_sensor(name):
+                    changed[name] = None
+
+            await self._run_hooks()
+            await self.state.sensors_changed(changed)
+
         await self._sync_pump()
         await self.state.bus.publish("pump_state", {"online": online})
         if online:
@@ -204,13 +219,12 @@ class SensorPoller:
     def _build_plan(self, select: Callable[[SensorDef], bool], *, alarms: bool = False) -> _Plan:
         plan = _Plan(alarms=alarms and bool(self.alarms))
         groups: dict[str, list[SensorDef]] = {}
-        ram: dict[tuple[int, int], list[SensorDef]] = {}
         for sensor in self.sensors:
             if sensor.kind == "alarm_list" or not select(sensor):
                 continue
             if sensor.ram is not None:
-                ram.setdefault(sensor.ram, []).append(sensor)
-            elif sensor.rt_field is not None:
+                continue
+            if sensor.rt_field is not None:
                 plan.rt.append(sensor)
             elif sensor.type in RL_TYPES:
                 plan.rl.append(sensor)
@@ -218,7 +232,6 @@ class SensorPoller:
                 tier = "core" if sensor.name == UPTIME_SENSOR else sensor.tier
                 groups.setdefault(tier, []).append(sensor)
         plan.groups = list(groups.items())
-        plan.ram = list(ram.items())
         return plan
 
     def _cycle_plan(self, tiers: set[str]) -> _Plan:
@@ -312,17 +325,6 @@ class SensorPoller:
                 await self._guard_group(sensors, ts, changed, priority, tier)
             if plan.rl:
                 await self._read_long(plan.rl, ts, changed, priority)
-            for (address, length), sensors in plan.ram:
-                try:
-                    raw = await self.pump.read_ram(address, length, priority=priority)
-                except PumpOffline:
-                    raise
-                except PumpError as exc:
-                    logger.warning("RM 0x%x failed: %s", address, exc)
-                    self._fail(sensors, changed)
-                    continue
-                for sensor in sensors:
-                    self._apply(sensor, raw, ts, changed)
             if plan.alarms:
                 await self._read_alarms(ts, changed, priority)
         except PumpOffline:

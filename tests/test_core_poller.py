@@ -44,8 +44,12 @@ async def test_cycle_publishes_one_sensor_changed_with_decoded_values(tmp_path) 
     assert values["op_priority"] == "heating"
     assert values["heat_demand"] is True
     assert values["compressor_fsm"] == "idle"
-    assert values["pi_running"] is False  # RM
-    assert values["pi_remaining"] == 0
+    assert "pi_running" not in values
+    assert "pi_remaining" not in values
+    assert state.get("pi_running") is None
+    assert state.get("pi_remaining") is None
+    assert not any(call[0] == "read_ram" for call in pump.calls)
+    assert all(sensor.ram is None for sensor in poller.sensors)
     assert values["active_alarms"] == []
     assert values["set_start_comp"] == -200  # settings tier, first cycle
     assert values["uptime"] == 1000
@@ -322,7 +326,9 @@ async def test_fast_cycle_reads_fast_sensors_between_full_polls(tmp_path) -> Non
         assert not (slow_regs & read)  # counters only in the full cycle
         assert 47206 not in read  # settings tier only in the full cycle
         assert any(call[0] == "read_temperatures" for call in pump.calls)
-        assert any(call[0] == "read_ram" for call in pump.calls)  # periodic increase timer
+        assert not any(call[0] == "read_ram" for call in pump.calls)
+        assert state.get("pi_running") is None
+        assert state.get("pi_remaining") is None
         assert any(  # alarm flags are part of the fast cycle
             call[0] == "read_many" and 45196 in call[1] for call in pump.calls
         )
