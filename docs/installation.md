@@ -13,7 +13,7 @@ which expects this layout:
 | Service user | `nibe`, with supplementary group `dialout` |
 
 If you have not tried the gateway yet, go through the
-[install section of the README](../README.md#install) first. It is the fastest way to see
+[install section of the README](../README.md#installation) first. It is the fastest way to see
 whether your pump answers at all.
 
 Read the safety warning in the [README](../README.md) before you continue.
@@ -42,7 +42,7 @@ above is needed so that `sudo -u nibe ...` (used below for `probe` and
 ## 3. Install the code into `/opt`
 
 ```bash
-sudo git clone https://github.com/tumik/nibe-service-usb.git /opt/nibe-service-usb
+sudo git clone --branch nibepi-read-only https://github.com/magdogg/nibe-service-usb.git /opt/nibe-service-usb
 ```
 
 Then create the virtual environment at `/opt/nibe-service-usb/.venv` (that is
@@ -158,7 +158,6 @@ A healthy start looks like this:
 
 ```
 ... INFO nibe_service_usb.pump.client: pump online on /dev/ttyACM0
-... INFO nibe_service_usb.core.heating: Degree-minute RAM address 0x2038af18 verified (DM raw ...)
 ... INFO nibe_service_usb.api.server: API listening on 0.0.0.0:9477
 ... INFO nibe_service_usb.app: listening on 0.0.0.0:9477
 ... INFO nibe_service_usb.api.server: Client ... authenticated (...)
@@ -181,7 +180,7 @@ sudo -u nibe /opt/nibe-service-usb/.venv/bin/nibe-service-usb show-key \
 
 `--data-dir` is needed here because the `NIBE_SERVICE_USB_DATA_DIR` setting
 lives in the unit, not in your shell. Enter the key in the Home Assistant
-integration (see the [README](../README.md#install), step 8).
+integration (see [Home Assistant setup](../README.md#home-assistant)).
 
 To **rotate** the key (for example if it leaked):
 
@@ -214,9 +213,8 @@ port = 8477            # host stays 127.0.0.1
 
 Then open it through an SSH tunnel from your desktop:
 `ssh -L 8477:127.0.0.1:8477 you@gateway-host` and browse to
-http://127.0.0.1:8477. The page has no authentication. Read the
-[README section](../README.md#debug-website) before binding it to anything
-other than localhost.
+http://127.0.0.1:8477. The page has no authentication. Keep it bound to localhost; see the
+[security guidance](../README.md#security-and-deployment).
 
 ## 10. Upgrading
 
@@ -252,9 +250,4 @@ sudo userdel nibe
 
 Remove the device from Home Assistant as well.
 
-On the pump side nothing needs to be undone. Degree-minute writes go to RAM
-and the pump's own control takes over as soon as the gateway stops writing.
-The only persistent changes the gateway can make are the hot water comfort
-mode you selected, and the periodic hot water increase enable bit, which a
-triggered increase leaves switched on. Both are normal pump settings that
-you can change on the display.
+The read-only gateway is not intended to change pump settings. Removing it does not require restoring gateway-controlled settings on the pump. Any changes made separately on the pump itself are outside the scope of this guide.
