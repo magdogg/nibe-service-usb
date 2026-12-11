@@ -35,7 +35,7 @@ Sensor availability and interpretation can depend on firmware and configuration.
 | Component | Tested configuration |
 |---|---|
 | Heat pump | NIBE F1226-8 |
-| Display firmware | 7994R6 |
+| Display firmware | 7994R7 (current; upgraded from 7994R6) |
 | Gateway | Raspberry Pi 4, PoE deployment |
 | Operating system | Raspberry Pi OS Lite (64-bit) |
 | Integration | Upstream Home Assistant companion integration |
